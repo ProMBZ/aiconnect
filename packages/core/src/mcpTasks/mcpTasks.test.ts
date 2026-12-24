@@ -35,6 +35,36 @@ async function sourceOn(url: string): Promise<McpToolSource> {
   return source;
 }
 
+// Watches the first task subscription until its stream ends, so a test can advance the clock during reconnect backoff.
+function watchFirstStream(): { fetch: typeof fetch; ended: Promise<void> } {
+  let watched = false;
+  let finish!: () => void;
+  const ended = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const fetcher: typeof fetch = async (input, init) => {
+    const response = await fetch(input, init);
+    if (!watched && String(init?.body).includes('"subscriptions/listen"')) {
+      watched = true;
+      const reader = response.clone().body?.getReader();
+      if (!reader) {
+        throw new Error('The task subscription has no response stream');
+      }
+      void (async () => {
+        try {
+          while (!(await reader.read()).done) {
+            // Read the cloned stream through its end without consuming the client's response.
+          }
+        } finally {
+          finish();
+        }
+      })();
+    }
+    return response;
+  };
+  return { fetch: fetcher, ended };
+}
+
 // Lets the requests in flight reach the server.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -221,7 +251,9 @@ test('a task that expires during reconnect backoff does not open another subscri
   async (t) => {
     openTab(t);
     const server = modernTaskServer({ ttlMs: 200 });
-    const source = await sourceOn(await listening(server.http, t));
+    const watching = watchFirstStream();
+    const source = new McpToolSource(await listening(server.http, t), 'reports', { fetch: watching.fetch });
+    await source.listTools();
     mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     t.after(() => mock.timers.reset());
     const call = source.callTool('report', {});
@@ -232,6 +264,7 @@ test('a task that expires during reconnect backoff does not open another subscri
     assert.equal(server.gets(), 1, 'the first subscription reads the task');
     assert.equal(server.listens(), 1, 'only the first subscription has opened');
     server.dropStreams();
+    await watching.ended;
     await arrived();
     mock.timers.tick(200);
     await arrived();
