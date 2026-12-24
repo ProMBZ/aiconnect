@@ -59,7 +59,10 @@ async function followTask(channel: TaskChannel, task: TaskState, signal: AbortSi
       if (attempts >= RECONNECT_DELAYS_MS.length) {
         return null;
       }
-      await Promise.race([pause(RECONNECT_DELAYS_MS[attempts], watched), lifetime.expired]);
+      const backoff = await Promise.race([pause(RECONNECT_DELAYS_MS[attempts], watched), lifetime.expired]);
+      if (backoff === 'expired') {
+        return null;
+      }
       attempts += 1;
     }
   } catch {
