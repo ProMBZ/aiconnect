@@ -217,6 +217,32 @@ test('a dropped subscription opens again and reads the task once more, so a stat
     assert.equal(server.gets(), 2);
   });
 
+test('a task that expires during reconnect backoff does not open another subscription or cancel the ended stream',
+  async (t) => {
+    openTab(t);
+    const server = modernTaskServer({ ttlMs: 200 });
+    const source = await sourceOn(await listening(server.http, t));
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    t.after(() => mock.timers.reset());
+    const call = source.callTool('report', {});
+    await server.created;
+    for (let turn = 0; turn < 20 && server.gets() === 0; turn += 1) {
+      await arrived();
+    }
+    assert.equal(server.gets(), 1, 'the first subscription reads the task');
+    assert.equal(server.listens(), 1, 'only the first subscription has opened');
+    server.dropStreams();
+    await arrived();
+    mock.timers.tick(200);
+    await arrived();
+    assert.equal(await call, INTERRUPTED);
+    assert.equal(server.listens(), 1, 'task expiry must stop reconnecting');
+    assert.equal(server.gets(), 1, 'expiry must not trigger another task read');
+    assert.equal(server.cancelledNotifications(), 0, 'an ended stream needs no cancellation notification');
+    assert.deepEqual(server.cancels(), [], 'expiry must not cancel the server-side task');
+    assert.equal(server.runs(), 1, 'the tool must not run again');
+  });
+
 // The failures of a request that never reached the server: a network that is down, and a gateway whose server is.
 const OUTAGES = [
   ['the network is down', () => Promise.reject(new TypeError('fetch failed'))],
