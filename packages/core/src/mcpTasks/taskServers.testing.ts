@@ -39,6 +39,8 @@ export interface TaskServer {
   // The `tasks/get` requests the server answered, and the task ids it was asked to cancel.
   gets: () => number;
   cancels: () => string[];
+  listens: () => number;
+  cancelledNotifications: () => number;
   // Ends every open subscription stream, as a network that drops does.
   dropStreams: () => void;
   // Forgets every task, as a server that restarted with its tasks in memory does. A request waiting for a task's
@@ -163,7 +165,7 @@ class ExtensionTasks {
   readonly subscriptions = new Set<Subscription>();
   readonly created = resolvers<string>();
   readonly held = resolvers<HeldCall>();
-  readonly counts = { runs: 0, gets: 0, cancels: [] as string[] };
+  readonly counts = { runs: 0, gets: 0, listens: 0, cancelledNotifications: 0, cancels: [] as string[] };
   private readonly options: Required<Omit<ModernServerOptions, 'outputSchema'>>;
 
   constructor(options: Required<Omit<ModernServerOptions, 'outputSchema'>>) {
@@ -190,6 +192,7 @@ class ExtensionTasks {
   }
 
   listen(request: JsonRpcRequest, response: ServerResponse): void {
+    this.counts.listens += 1;
     if (this.options.refusesListen) {
       answerError(response, request.id, 'This server holds no subscriptions');
       return;
@@ -273,6 +276,9 @@ export function modernTaskServer(
     } else if (message?.method === 'subscriptions/listen') {
       book.listen(message, response);
     } else if (message && message.id === undefined && String(message.method).startsWith('notifications/')) {
+      if (message.method === 'notifications/cancelled') {
+        book.counts.cancelledNotifications += 1;
+      }
       response.writeHead(202).end();
     } else {
       await library(replayed(request, body), response);
@@ -281,6 +287,7 @@ export function modernTaskServer(
   const { counts } = book;
   return {
     http, created: book.created.promise, held: book.held.promise, runs: () => counts.runs, gets: () => counts.gets,
+    listens: () => counts.listens, cancelledNotifications: () => counts.cancelledNotifications,
     cancels: () => counts.cancels,
     finish: (text, structured) => {
       const content = [{ type: 'text', text }];
@@ -320,6 +327,8 @@ function legacyControls(store: InMemoryTaskStore, created: Resolvers<string>,
     created: created.promise,
     runs: () => counts.runs,
     gets: () => 0,
+    listens: () => 0,
+    cancelledNotifications: () => 0,
     cancels: () => store.getAllTasks().filter((task) => task.status === 'cancelled').map((task) => task.taskId),
     finish: (text) => {
       for (const task of working()) {
